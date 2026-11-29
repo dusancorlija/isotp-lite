@@ -12,12 +12,13 @@
 
 int main(int argc, char **argv)
 {
-    const uint16_t len = (uint16_t)(argc > 1 ? atoi(argv[1]) : 100);
+    const uint32_t len = (uint32_t)(argc > 1 ? atoi(argv[1]) : 100);
     const uint8_t bs = (uint8_t)(argc > 2 ? atoi(argv[2]) : 4);
     const uint8_t st = (uint8_t)(argc > 3 ? strtol(argv[3], NULL, 0) : 1);
 
-    static uint8_t msg[ISOTP_MAX_LEN], rt[ISOTP_MAX_LEN], re[ISOTP_MAX_LEN];
-    for (uint16_t i = 0; i < len; i++) msg[i] = (uint8_t)i;
+    static uint8_t msg[ISOTP_MAX_LEN_12BIT], rt[ISOTP_MAX_LEN_12BIT], re[ISOTP_MAX_LEN_12BIT];
+    if (len == 0 || len > sizeof(msg)) return 1;
+    for (uint32_t i = 0; i < len; i++) msg[i] = (uint8_t)i;
 
     vbus_t bus;
     isotp_link_t tester, ecu;
@@ -35,5 +36,5 @@ int main(int argc, char **argv)
     isotp_send(&tester, msg, len, bus.now_us);
     while (isotp_rx_status(&ecu) != ISOTP_DONE && bus.now_us < 10000000u)
         vbus_step(&bus);
-    return isotp_rx_take(&ecu) == len ? 0 : 1;
+    return (uint32_t)isotp_rx_take(&ecu) == len ? 0 : 1;
 }

@@ -2,7 +2,7 @@
 
 **ISO 15765-2 (ISO-TP) transport layer for classic CAN and CAN FD, with a bus simulator to prove it.**
 
-ISO-TP is the protocol under UDS diagnostics and ECU flashing. It splits messages of up to 4095 bytes into CAN frames of 8 bytes (classic CAN) or up to 64 bytes (CAN FD), with flow control between sender and receiver. This implementation is about 350 lines of C99. It has no heap, no globals and no OS dependency. On a Cortex-M4 it compiles to **1.5 KB of code and 84 bytes of RAM per link** (`-Os`, measured in CI).
+ISO-TP is the protocol under UDS diagnostics and ECU flashing. It splits messages of up to 4095 bytes (12-bit FF_DL) or up to `ISOTP_MAX_LEN` (32-bit FF_DL escape, `> 4095` bytes) into CAN frames of 8 bytes (classic CAN) or up to 64 bytes (CAN FD), supporting normal, extended (`N_TA`), and mixed (`N_AE`) addressing with flow control between sender and receiver. This implementation has no heap, no globals and no OS dependency.
 
 [![ci](https://github.com/dusancorlija/isotp-lite/actions/workflows/ci.yml/badge.svg)](https://github.com/dusancorlija/isotp-lite/actions/workflows/ci.yml)
 
@@ -10,11 +10,11 @@ ISO-TP is the protocol under UDS diagnostics and ECU flashing. It splits message
 
 ## Features
 
-- Single / first / consecutive / flow-control frames, messages of 1 to 4095 bytes
-- CAN FD per ISO 15765-2:2016: configurable TX_DL (8 … 64), single frames up to 62 bytes with the SF_DL escape, RX_DL taken from each first frame, mandatory padding to valid CAN FD lengths
+- Single / first / consecutive / flow-control frames, messages from 1 byte up to 32-bit `FF_DL` (`> 4095` bytes via ISO 15765-2:2016 Clause 9.6.3.2 escape sequence)
+- Normal, extended (`ISOTP_ADDR_EXTENDED`, byte 0 = `N_TA`), and mixed (`ISOTP_ADDR_MIXED`, byte 0 = `N_AE`) addressing
+- CAN FD per ISO 15765-2:2016: configurable TX_DL (8 … 64), single frames up to 62 bytes (`61` with extended/mixed addressing) with the SF_DL escape, RX_DL taken from each first frame, mandatory padding to minimal valid CAN FD lengths
 - Block size and STmin, in both the millisecond and the 100 µs ranges; reserved values handled per the standard
-- STmin honoured across block boundaries, not just inside a block
-- FC.WAIT with a configurable limit, FC.OVFLW, N_Bs and N_Cr timeouts
+- FC.WAIT with a configurable limit, FC.OVFLW, reserved FS abort (`ISOTP_ERR_INVALID_FS`), N_Bs and N_Cr timeouts
 - Sequence-number checking with wrap-around, optional frame padding
 - Full duplex: one link sends and receives at the same time
 - A full TX mailbox is not an error: the frame is retried on the next poll
@@ -114,7 +114,7 @@ The ECU checks the session, the block sequence counter (with 0xFF → 0x00 wrap)
 ```c
 #include "isotp.h"
 
-static uint8_t rx_buf[ISOTP_MAX_LEN];
+static uint8_t rx_buf[ISOTP_MAX_LEN_12BIT];
 static isotp_link_t diag;
 
 static int can_tx(void *user, uint32_t id, const uint8_t *data, uint8_t len)
@@ -142,7 +142,7 @@ void can_rx_isr(uint32_t id, const uint8_t *data, uint8_t len)
 
 /* Must outlive the transfer: isotp_send() keeps a pointer to it until the
  * TX status is no longer ISOTP_BUSY, so it cannot be a local variable. */
-static uint8_t resp[ISOTP_MAX_LEN];
+static uint8_t resp[ISOTP_MAX_LEN_12BIT];
 
 void every_1ms(void)
 {
@@ -209,7 +209,7 @@ ctest --test-dir build --output-on-failure
 
 ## Scope
 
-Supported: normal addressing, classic CAN and CAN FD, messages up to 4095 bytes. Not supported: extended / mixed addressing, and messages over 4095 bytes. A first frame with the 32-bit length escape is answered with FC.OVFLW when it announces more than 4095 bytes, and ignored otherwise, as ISO 15765-2:2016 requires.
+Supported: ISO 15765-2:2016 normal, extended (`N_TA`), and mixed (`N_AE`) addressing on both classic CAN (`CAN_DL <= 8`) and CAN FD (`TX_DL` 8 … 64), including 12-bit (`<= 4095` bytes) and 32-bit escape (`> 4095` bytes, up to `cfg.rx_cap` / `ISOTP_MAX_LEN`) segmented transfers. Invalid `SF_DL`/`CAN_DL` pairs (Tables 12–13), invalid `FF_DL` (`< FF_DLmin` or 32-bit escape `<= 4095`, Table 14), and over-padded CAN FD CFs are ignored; reserved `FC.FS` aborts TX with `ISOTP_ERR_INVALID_FS`; oversized messages answer with `FC.OVFLW`.
 
 ## License
 

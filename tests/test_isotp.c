@@ -5,20 +5,21 @@
 #include "isotp.h"
 #include "vbus.h"
 
-#define TESTER_ID 0x7E0
-#define ECU_ID 0x7E8
+#define TESTER_ID    0x7E0
+#define ECU_ID       0x7E8
+#define TEST_BUF_MAX 16384u
 
 /* ── harness: two links on a simulated 500 kbit/s bus (CAN FD: 2 Mbit/s data) */
 
 typedef struct {
     vbus_t bus;
     isotp_link_t tester, ecu;
-    uint8_t tester_rx[ISOTP_MAX_LEN], ecu_rx[ISOTP_MAX_LEN];
+    uint8_t tester_rx[TEST_BUF_MAX], ecu_rx[TEST_BUF_MAX];
 } pair_t;
 
 /* tester_dl / ecu_dl are each side's TX_DL; anything above 8 puts the
  * pair on a CAN FD bus. */
-static void pair_init_dl(pair_t *p, uint8_t bs, uint8_t stmin, uint16_t ecu_cap, uint8_t tester_dl,
+static void pair_init_dl(pair_t *p, uint8_t bs, uint8_t stmin, uint32_t ecu_cap, uint8_t tester_dl,
                          uint8_t ecu_dl)
 {
     if (tester_dl > 8 || ecu_dl > 8)
@@ -26,7 +27,7 @@ static void pair_init_dl(pair_t *p, uint8_t bs, uint8_t stmin, uint16_t ecu_cap,
     else
         vbus_init(&p->bus, 500000);
     isotp_config_t a = { .tx_id = TESTER_ID, .rx_id = ECU_ID, .rx_buf = p->tester_rx,
-                         .rx_cap = ISOTP_MAX_LEN, .padding = 0xCC, .tx_dl = tester_dl };
+                         .rx_cap = TEST_BUF_MAX, .padding = 0xCC, .tx_dl = tester_dl };
     isotp_config_t b = { .tx_id = ECU_ID, .rx_id = TESTER_ID, .rx_buf = p->ecu_rx, .rx_cap = ecu_cap,
                          .block_size = bs, .st_min = stmin, .padding = 0xCC, .tx_dl = ecu_dl };
     vbus_node_t *na = vbus_attach(&p->bus, &a, ECU_ID);
@@ -37,7 +38,7 @@ static void pair_init_dl(pair_t *p, uint8_t bs, uint8_t stmin, uint16_t ecu_cap,
     vbus_bind(nb, &p->ecu);
 }
 
-static void pair_init(pair_t *p, uint8_t bs, uint8_t stmin, uint16_t ecu_cap)
+static void pair_init(pair_t *p, uint8_t bs, uint8_t stmin, uint32_t ecu_cap)
 {
     pair_init_dl(p, bs, stmin, ecu_cap, 8, 8);
 }
@@ -54,26 +55,26 @@ static void run_until_idle(pair_t *p, uint32_t max_us)
     }
 }
 
-static uint8_t msg[ISOTP_MAX_LEN];
+static uint8_t msg[TEST_BUF_MAX];
 
-static void fill(uint16_t len, unsigned seed)
+static void fill(uint32_t len, unsigned seed)
 {
     srand(seed);
-    for (uint16_t i = 0; i < len; i++) msg[i] = (uint8_t)rand();
+    for (uint32_t i = 0; i < len; i++) msg[i] = (uint8_t)rand();
 }
 
-static int transfer_dl(uint16_t len, uint8_t bs, uint8_t stmin, uint8_t tx_dl)
+static int transfer_dl(uint32_t len, uint8_t bs, uint8_t stmin, uint8_t tx_dl)
 {
     pair_t p;
-    pair_init_dl(&p, bs, stmin, ISOTP_MAX_LEN, tx_dl, 8);
+    pair_init_dl(&p, bs, stmin, TEST_BUF_MAX, tx_dl, 8);
     fill(len, len * 31u + bs);
     isotp_send(&p.tester, msg, len, p.bus.now_us);
-    run_until_idle(&p, 10000000);
-    const int got = isotp_rx_take(&p.ecu);
-    return isotp_tx_status(&p.tester) == ISOTP_DONE && got == len && memcmp(p.ecu_rx, msg, len) == 0;
+    run_until_idle(&p, 20000000);
+    const int32_t got = isotp_rx_take(&p.ecu);
+    return isotp_tx_status(&p.tester) == ISOTP_DONE && got == (int32_t)len && memcmp(p.ecu_rx, msg, len) == 0;
 }
 
-static int transfer(uint16_t len, uint8_t bs, uint8_t stmin) { return transfer_dl(len, bs, stmin, 8); }
+static int transfer(uint32_t len, uint8_t bs, uint8_t stmin) { return transfer_dl(len, bs, stmin, 8); }
 
 /* ── tests ───────────────────────────────────────────────────────────────── */
 
@@ -134,7 +135,7 @@ static void stmin_is_respected(void)
      * between two consecutive frames. */
     for (uint8_t bs = 0; bs <= 4; bs = (uint8_t)(bs + 4)) {
         pair_t p;
-        pair_init(&p, bs, 0x02, ISOTP_MAX_LEN); /* 2 ms */
+        pair_init(&p, bs, 0x02, TEST_BUF_MAX); /* 2 ms */
         p.bus.drop = gap_probe;
         p.bus.drop_user = &p.bus;
         last_cf_us = 0;
@@ -170,7 +171,7 @@ static void lost_flow_control_times_out(void)
 {
     pair_t p;
     uint32_t drop = 1; /* frame 0 = FF, frame 1 = FC */
-    pair_init(&p, 0, 0, ISOTP_MAX_LEN);
+    pair_init(&p, 0, 0, TEST_BUF_MAX);
     p.bus.drop = drop_seq_n;
     p.bus.drop_user = &drop;
     fill(100, 3);
@@ -185,7 +186,7 @@ static void lost_consecutive_frame_is_detected(void)
 {
     pair_t p;
     uint32_t drop = 5; /* FF, FC, CF1, CF2, CF3 -> CF3 lost */
-    pair_init(&p, 0, 0, ISOTP_MAX_LEN);
+    pair_init(&p, 0, 0, TEST_BUF_MAX);
     p.bus.drop = drop_seq_n;
     p.bus.drop_user = &drop;
     fill(100, 4);
@@ -198,7 +199,7 @@ static void lost_last_frame_times_out(void)
 {
     pair_t p;
     uint32_t drop = 3; /* 20 bytes: FF, FC, CF1, CF2(last) */
-    pair_init(&p, 0, 0, ISOTP_MAX_LEN);
+    pair_init(&p, 0, 0, TEST_BUF_MAX);
     p.bus.drop = drop_seq_n;
     p.bus.drop_user = &drop;
     fill(20, 5);
@@ -212,7 +213,7 @@ static void lost_last_frame_times_out(void)
 static void full_duplex(void)
 {
     pair_t p;
-    pair_init(&p, 4, 0, ISOTP_MAX_LEN);
+    pair_init(&p, 4, 0, TEST_BUF_MAX);
     static uint8_t a[700], b[900];
     for (int i = 0; i < 700; i++) a[i] = (uint8_t)(i * 7);
     for (int i = 0; i < 900; i++) b[i] = (uint8_t)(i * 13 + 1);
@@ -241,7 +242,7 @@ static int capture_send(void *user, uint32_t id, const uint8_t *d, uint8_t len)
     return 0;
 }
 
-static void raw_link_dl(isotp_link_t *l, capture_t *c, uint8_t *buf, uint16_t cap, uint8_t tx_dl)
+static void raw_link_dl(isotp_link_t *l, capture_t *c, uint8_t *buf, uint32_t cap, uint8_t tx_dl)
 {
     memset(c, 0, sizeof(*c));
     isotp_config_t cfg = { .tx_id = 1, .rx_id = 2, .send = capture_send, .user = c, .rx_buf = buf,
@@ -249,7 +250,7 @@ static void raw_link_dl(isotp_link_t *l, capture_t *c, uint8_t *buf, uint16_t ca
     isotp_init(l, &cfg);
 }
 
-static void raw_link(isotp_link_t *l, capture_t *c, uint8_t *buf, uint16_t cap)
+static void raw_link(isotp_link_t *l, capture_t *c, uint8_t *buf, uint32_t cap)
 {
     raw_link_dl(l, c, buf, cap, 8);
 }
@@ -314,7 +315,7 @@ static void invalid_frames_are_ignored(void)
     CHECK_EQ(isotp_rx_status(&l), ISOTP_IDLE);
     CHECK_EQ(c.n, 0);
     CHECK_EQ(isotp_send(&l, msg, 0, 0), ISOTP_ERR_INVALID);
-    CHECK_EQ(isotp_send(&l, msg, 4096, 0), ISOTP_ERR_INVALID);
+    CHECK_EQ(isotp_send(&l, msg, (uint32_t)ISOTP_MAX_LEN + 1u, 0), ISOTP_ERR_INVALID);
 }
 
 static void untaken_message_is_not_overwritten(void)
@@ -498,7 +499,7 @@ static void fd_mixed_peers(void)
     /* The receiver takes RX_DL from each first frame: an FD tester (TX_DL 64)
      * and a classic-frame ECU (TX_DL 8) talk both ways at once. */
     pair_t p;
-    pair_init_dl(&p, 4, 0, ISOTP_MAX_LEN, 64, 8);
+    pair_init_dl(&p, 4, 0, TEST_BUF_MAX, 64, 8);
     static uint8_t a[2000], b[300];
     for (int i = 0; i < 2000; i++) a[i] = (uint8_t)(i * 7);
     for (int i = 0; i < 300; i++) b[i] = (uint8_t)(i * 13 + 1);
@@ -578,7 +579,7 @@ static void fd_invalid_frames_are_ignored(void)
     CHECK_EQ(isotp_rx_take(&l), 10);
     CHECK_EQ(buf[9], 0xA9);
 
-    /* 32-bit FF_DL escape for > 4095 bytes is refused with FC.OVFLW. */
+    /* 32-bit FF_DL escape above rx_cap (300) is refused with FC.OVFLW. */
     memset(f, 0, sizeof(f));
     f[0] = 0x10;
     f[4] = 0x20; /* 8192 */
@@ -587,6 +588,173 @@ static void fd_invalid_frames_are_ignored(void)
     CHECK_EQ(c.data[0][0], 0x32);
     CHECK_EQ(isotp_rx_status(&l), ISOTP_ERR_OVERFLOW);
     isotp_rx_take(&l);
+}
+
+/* ── 32-bit FF_DL (> 4095) and Extended / Mixed Addressing tests ─────────── */
+
+static void ff32_wire_layout_and_stmin(void)
+{
+    isotp_link_t l;
+    capture_t c;
+    uint8_t buf[8];
+
+    /* Classic CAN (TX_DL 8), 5000 bytes: 10 00 00 00 13 88 + 2 data bytes. */
+    raw_link_dl(&l, &c, buf, sizeof(buf), 8);
+    fill(5000u, 21u);
+    CHECK_EQ(isotp_send(&l, msg, 5000u, 1000u), ISOTP_BUSY);
+    CHECK_EQ(c.n, 1);
+    CHECK_EQ(c.len[0], 8);
+    CHECK_EQ(c.data[0][0], 0x10);
+    CHECK_EQ(c.data[0][1], 0x00);
+    CHECK_EQ(c.data[0][2], 0x00);
+    CHECK_EQ(c.data[0][3], 0x00);
+    CHECK_EQ(c.data[0][4], 0x13);
+    CHECK_EQ(c.data[0][5], 0x88);
+    CHECK_EQ(c.data[0][6], msg[0]);
+    CHECK_EQ(c.data[0][7], msg[1]);
+
+    /* Verify STmin after 32-bit FF does NOT falsely stall CF #1. */
+    const uint8_t cts_5ms[] = { 0x30, 0x00, 0x05 };
+    isotp_on_frame(&l, cts_5ms, 3, 1500u);
+    CHECK_EQ(c.n, 2); /* CF #1 sent immediately */
+    CHECK_EQ(c.data[1][0], 0x21);
+    CHECK_EQ(c.data[1][1], msg[2]);
+
+    /* CAN FD (TX_DL 64), 4096 bytes: 10 00 00 00 10 00 + 58 data bytes. */
+    raw_link_dl(&l, &c, buf, sizeof(buf), 64);
+    fill(4096u, 22u);
+    CHECK_EQ(isotp_send(&l, msg, 4096u, 0u), ISOTP_BUSY);
+    CHECK_EQ(c.len[0], 64);
+    CHECK_EQ(c.data[0][0], 0x10);
+    CHECK_EQ(c.data[0][1], 0x00);
+    CHECK_EQ(c.data[0][2], 0x00);
+    CHECK_EQ(c.data[0][3], 0x00);
+    CHECK_EQ(c.data[0][4], 0x10);
+    CHECK_EQ(c.data[0][5], 0x00);
+    CHECK(memcmp(&c.data[0][6], msg, 58u) == 0);
+}
+
+static void ff32_classic_and_fd_transfers(void)
+{
+    const uint32_t sizes[] = { 4096u, 4097u, 5000u, 8192u, 16384u };
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+        CHECK(transfer_dl(sizes[i], 0, 0, 64));
+        CHECK(transfer_dl(sizes[i], 8, 0xF2, 12));
+    }
+    /* Classic CAN 32-bit FF_DL end-to-end (5000 bytes). */
+    CHECK(transfer_dl(5000u, 16, 0, 8));
+}
+
+static int pair_transfer_addr(isotp_addr_mode_t mode, uint32_t len, uint8_t tx_dl)
+{
+    pair_t p;
+    if (tx_dl > 8u)
+        vbus_init_fd(&p.bus, 500000u, 2000000u);
+    else
+        vbus_init(&p.bus, 500000u);
+
+    isotp_config_t a = {
+        .tx_id = TESTER_ID, .rx_id = ECU_ID, .rx_buf = p.tester_rx, .rx_cap = TEST_BUF_MAX,
+        .padding = 0xCC, .tx_dl = tx_dl, .addr_mode = mode, .tx_addr = 0xF1u, .rx_addr = 0x55u,
+    };
+    isotp_config_t b = {
+        .tx_id = ECU_ID, .rx_id = TESTER_ID, .rx_buf = p.ecu_rx, .rx_cap = TEST_BUF_MAX,
+        .block_size = 8u, .st_min = 0xF1u, .padding = 0xCC, .tx_dl = tx_dl,
+        .addr_mode = mode, .tx_addr = 0x55u, .rx_addr = 0xF1u,
+    };
+    vbus_node_t *na = vbus_attach(&p.bus, &a, ECU_ID);
+    vbus_node_t *nb = vbus_attach(&p.bus, &b, TESTER_ID);
+    isotp_init(&p.tester, &a);
+    isotp_init(&p.ecu, &b);
+    vbus_bind(na, &p.tester);
+    vbus_bind(nb, &p.ecu);
+
+    fill(len, len * 17u + (unsigned)mode);
+    isotp_send(&p.tester, msg, len, p.bus.now_us);
+    run_until_idle(&p, 20000000u);
+    const int32_t got = isotp_rx_take(&p.ecu);
+    return isotp_tx_status(&p.tester) == ISOTP_DONE && got == (int32_t)len &&
+           memcmp(p.ecu_rx, msg, len) == 0;
+}
+
+static void extended_and_mixed_addressing(void)
+{
+    /* Table 12/13/14 boundaries with N_TA / N_AE:
+     * Classic SF 1..6, FD escape SF 7..61 (61 max for TX_DL=64), 12-bit FF, and 32-bit FF. */
+    const uint32_t classic_sizes[] = { 1u, 6u, 7u, 15u, 200u, 4096u };
+    for (size_t i = 0; i < sizeof(classic_sizes) / sizeof(classic_sizes[0]); i++) {
+        CHECK(pair_transfer_addr(ISOTP_ADDR_EXTENDED, classic_sizes[i], 8u));
+        CHECK(pair_transfer_addr(ISOTP_ADDR_MIXED, classic_sizes[i], 8u));
+    }
+
+    const uint32_t fd_sizes[] = { 1u, 6u, 7u, 9u, 10u, 61u, 62u, 63u, 500u, 4095u, 4096u, 8192u };
+    for (size_t i = 0; i < sizeof(fd_sizes) / sizeof(fd_sizes[0]); i++) {
+        CHECK(pair_transfer_addr(ISOTP_ADDR_EXTENDED, fd_sizes[i], 64u));
+        CHECK(pair_transfer_addr(ISOTP_ADDR_MIXED, fd_sizes[i], 64u));
+    }
+
+    /* Raw wire layout + foreign address byte filtering for Extended Addressing. */
+    isotp_link_t l;
+    capture_t c;
+    static uint8_t buf[64];
+    memset(&c, 0, sizeof(c));
+    isotp_config_t cfg = {
+        .tx_id = 1u, .rx_id = 2u, .send = capture_send, .user = &c,
+        .rx_buf = buf, .rx_cap = sizeof(buf), .padding = 0xCC, .tx_dl = 64u,
+        .addr_mode = ISOTP_ADDR_EXTENDED, .tx_addr = 0xAAu, .rx_addr = 0xBBu,
+    };
+    isotp_init(&l, &cfg);
+
+    /* 7-byte payload with EXT addressing requires FD escape SF [AA 00 07 ...], CAN_DL=12. */
+    fill(7u, 99u);
+    CHECK_EQ(isotp_send(&l, msg, 7u, 0u), ISOTP_DONE);
+    CHECK_EQ(c.len[0], 12);
+    CHECK_EQ(c.data[0][0], 0xAAu);
+    CHECK_EQ(c.data[0][1], 0x00u);
+    CHECK_EQ(c.data[0][2], 7u);
+    CHECK(memcmp(&c.data[0][3], msg, 7u) == 0);
+
+    /* Foreign N_TA (0x99 != 0xBB) is ignored; matching N_TA (0xBB) is accepted. */
+    const uint8_t foreign_sf[] = { 0x99u, 0x02u, 0x10u, 0x03u, 0xCCu, 0xCCu, 0xCCu, 0xCCu };
+    const uint8_t match_sf[] = { 0xBBu, 0x02u, 0x10u, 0x03u, 0xCCu, 0xCCu, 0xCCu, 0xCCu };
+    isotp_on_frame(&l, foreign_sf, 8u, 0u);
+    CHECK_EQ(isotp_rx_take(&l), -1);
+    isotp_on_frame(&l, match_sf, 8u, 10u);
+    CHECK_EQ(isotp_rx_take(&l), 2);
+}
+
+static void strict_2016_conformance_checks(void)
+{
+    isotp_link_t l;
+    capture_t c;
+    static uint8_t buf[300], f[64];
+
+    /* 1. Over-padded CAN FD SF (SF_DL=10 sent in CAN_DL=64 instead of 12) must be ignored. */
+    raw_link_dl(&l, &c, buf, sizeof(buf), 64u);
+    memset(f, 0xCC, sizeof(f));
+    f[0] = 0x00u;
+    f[1] = 10u;
+    isotp_on_frame(&l, f, 64u, 0u);
+    CHECK_EQ(isotp_rx_take(&l), -1);
+
+    /* 2. Over-padded last CAN FD CF (12 bytes left sent in CAN_DL=64 instead of 16) is ignored. */
+    memset(f, 0xAA, sizeof(f));
+    f[0] = 0x10u;
+    f[1] = 74u; /* 62 bytes in FF + 12 bytes in CF1 */
+    isotp_on_frame(&l, f, 64u, 0u);
+    f[0] = 0x21u;
+    isotp_on_frame(&l, f, 64u, 1u); /* should be CAN_DL=16, not 64 */
+    CHECK_EQ(isotp_rx_status(&l), ISOTP_BUSY);
+    isotp_on_frame(&l, f, 16u, 2u); /* exact CAN_DL=16 succeeds */
+    CHECK_EQ(isotp_rx_take(&l), 74);
+
+    /* 3. Reserved FlowStatus (FS = 3..15) aborts TX with ISOTP_ERR_INVALID_FS. */
+    raw_link_dl(&l, &c, buf, sizeof(buf), 8u);
+    fill(30u, 55u);
+    CHECK_EQ(isotp_send(&l, msg, 30u, 0u), ISOTP_BUSY);
+    const uint8_t fc_reserved[] = { 0x33u, 0x00u, 0x00u };
+    isotp_on_frame(&l, fc_reserved, 3u, 10u);
+    CHECK_EQ(isotp_tx_status(&l), ISOTP_ERR_INVALID_FS);
 }
 
 static void fd_consecutive_frame_length_checks(void)
@@ -706,5 +874,9 @@ int main(void)
     RUN(fd_consecutive_frame_length_checks);
     RUN(fd_invalid_tx_dl);
     RUN(fd_fuzz_random_frames);
+    RUN(ff32_wire_layout_and_stmin);
+    RUN(ff32_classic_and_fd_transfers);
+    RUN(extended_and_mixed_addressing);
+    RUN(strict_2016_conformance_checks);
     return CHECK_DONE();
 }
