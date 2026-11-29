@@ -12,7 +12,8 @@
 #include "isotp.h"
 #include "vbus.h"
 
-static uint8_t msg[ISOTP_MAX_LEN], rx_t[ISOTP_MAX_LEN], rx_e[ISOTP_MAX_LEN];
+#define THROUGHPUT_LEN 4095u
+static uint8_t msg[THROUGHPUT_LEN], rx_t[THROUGHPUT_LEN], rx_e[THROUGHPUT_LEN];
 
 /* data_bitrate 0 = classic CAN bus. */
 static void measure_dl(uint8_t bs, uint8_t st, int pad, uint8_t tx_dl, uint32_t data_bitrate, double *ms,

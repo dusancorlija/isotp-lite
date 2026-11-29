@@ -100,10 +100,11 @@ static uint16_t ecu_handle(const uint8_t *rq, uint16_t n)
 
 /* ── tester ──────────────────────────────────────────────────────────────── */
 
+#define MAX_BLOCK_LEN ISOTP_MAX_LEN_12BIT
 static uint8_t image[IMAGE_SIZE];
-static uint8_t req[ISOTP_MAX_LEN];
+static uint8_t req[MAX_BLOCK_LEN];
 
-static uint16_t next_request(int step, uint32_t *off, uint8_t *bsc)
+static uint32_t next_request(int step, uint32_t *off, uint8_t *bsc)
 {
     switch (step) {
     case 0: req[0] = 0x22; req[1] = 0xF1; req[2] = 0x90; return 3;   /* VIN */
@@ -114,11 +115,11 @@ static uint16_t next_request(int step, uint32_t *off, uint8_t *bsc)
             put32(&req[3], FLASH_BASE); put32(&req[7], IMAGE_SIZE); return 11;
     default:
         if (*off < IMAGE_SIZE) {
-            const uint32_t chunk = IMAGE_SIZE - *off < ISOTP_MAX_LEN - 2 ? IMAGE_SIZE - *off : ISOTP_MAX_LEN - 2;
+            const uint32_t chunk = IMAGE_SIZE - *off < MAX_BLOCK_LEN - 2 ? IMAGE_SIZE - *off : MAX_BLOCK_LEN - 2;
             req[0] = 0x36; req[1] = (*bsc)++;
             memcpy(&req[2], &image[*off], chunk);
             *off += chunk;
-            return (uint16_t)(chunk + 2);
+            return chunk + 2u;
         }
         req[0] = 0x37;
         return 1;
@@ -142,7 +143,7 @@ int main(void)
 
     vbus_t bus;
     isotp_link_t tl, el;
-    static uint8_t trx[64], erx[ISOTP_MAX_LEN];
+    static uint8_t trx[64], erx[MAX_BLOCK_LEN];
     vbus_init(&bus, 500000);
     isotp_config_t tc = { .tx_id = TESTER, .rx_buf = trx, .rx_cap = sizeof(trx), .padding = 0xCC };
     isotp_config_t ec = { .tx_id = ECU, .rx_buf = erx, .rx_cap = sizeof(erx), .padding = 0xCC,
@@ -162,8 +163,8 @@ int main(void)
     while (!done && bus.now_us < 30000000u) {
         if (!waiting) {
             if (step == 4) xfer_start = bus.now_us;
-            const uint16_t n = next_request(step, &off, &bsc);
-            printf("  -> service 0x%02X, %u bytes\n", req[0], n);
+            const uint32_t n = next_request(step, &off, &bsc);
+            printf("  -> service 0x%02X, %u bytes\n", req[0], (unsigned)n);
             isotp_send(&tl, req, n, bus.now_us);
             waiting = 1;
         }
